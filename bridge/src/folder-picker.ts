@@ -11,14 +11,18 @@ const PICK_TIMEOUT_MS = 5 * 60 * 1000;
  */
 export function pickFolder(): Promise<string | null> {
   if (process.platform === "win32") {
-    // 无 owner 的 FolderBrowserDialog 常被压到后台：挂一个 TopMost 隐形窗体做 owner 保证弹到最前
-    return run("powershell", [
-      "-NoProfile", "-STA", "-Command",
-      "Add-Type -AssemblyName System.Windows.Forms; "
-      + "$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }; "
-      + "$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择要绑定的文件夹'; "
-      + "if ($d.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }",
-    ]);
+    // TopMost 要等窗体真正 Show 后才生效；只设置属性不显示时，对话框会压在浏览器窗口后面
+    const script = [
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "$owner = New-Object System.Windows.Forms.Form",
+      "$owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.FormBorderStyle = 'None'",
+      "$owner.StartPosition = 'CenterScreen'; $owner.Width = 1; $owner.Height = 1; $owner.Opacity = 0.01",
+      "$owner.Show()",
+      "$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择要绑定的文件夹'",
+      "if ($d.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }",
+      "$owner.Close()",
+    ].join("; ");
+    return run("powershell", ["-NoProfile", "-STA", "-Command", script]);
   }
   if (process.platform === "darwin") {
     return run("osascript", ["-e", 'POSIX path of (choose folder with prompt "选择要绑定的文件夹")']);
@@ -37,7 +41,7 @@ function run(cmd: string, args: string[]): Promise<string | null> {
     // windowsHide 只藏子进程的控制台黑窗，GUI 选择框是子进程自建的窗口，不受影响
     execFile(cmd, args, { timeout: PICK_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
       if (err) return resolve(null);
-      let p = stdout.trim().replace(/[\/]+$/, ""); // macOS choose folder 结果末尾带 /
+      let p = stdout.trim().replace(/[\\/]+$/, ""); // macOS choose folder 结果末尾带 /
       if (/^[A-Za-z]:$/.test(p)) p += "\\"; // 选中盘符根目录时保住斜杠（"C:" 会被解析成 cwd）
       resolve(p.length > 0 ? p : null);
     });
