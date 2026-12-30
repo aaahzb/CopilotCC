@@ -57,6 +57,24 @@ describe("storage", () => {
     expect(await takePendingQuote()).toBeNull();
   });
 
+  it("界面缩放与输入框高度持久化并合并其它设置，脏值回退默认", async () => {
+    await saveSettings({ token: "tok", uiZoom: 1.25, inputHeight: 140 });
+    const s = await loadSettings();
+    expect(s.uiZoom).toBe(1.25);
+    expect(s.inputHeight).toBe(140);
+    expect(s.token).toBe("tok");
+
+    await saveSettings({ attachEnabled: false });
+    expect((await loadSettings()).inputHeight).toBe(140);
+    await saveSettings({ inputHeight: null });
+    expect((await loadSettings()).inputHeight).toBeNull();
+
+    await chrome.storage.local.set({ "ccc.settings": { ...DEFAULTS, uiZoom: -3, inputHeight: "bad" } });
+    const repaired = await loadSettings();
+    expect(repaired.uiZoom).toBe(0.5);
+    expect(repaired.inputHeight).toBeNull();
+  });
+
   it("并发设置补丁按调用顺序合并，不吞掉较快写入的 fast", async () => {
     await chrome.storage.local.set({ "ccc.settings": { ...DEFAULTS, fastMode: true } });
     const off = saveSettings({ fastMode: false });

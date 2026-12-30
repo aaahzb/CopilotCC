@@ -1,4 +1,5 @@
 import type { PermissionModeSetting, EffortLevelSetting, FastModeRuntime, ActualPermissionMode } from "./protocol";
+import { DEFAULT_UI_ZOOM, normalizeInputHeight, normalizeUiZoom } from "./ui-layout";
 
 /** 扩展设置（chrome.storage.local 键 ccc.settings） */
 export interface ExtSettings {
@@ -16,6 +17,10 @@ export interface ExtSettings {
   /** 用户请求的 Claude Code 原生 fast 设置；实际状态另存 RuntimeCache.fast */
   fastMode: boolean;
   lastFolder: string;
+  /** 面板界面缩放倍率（侧边栏与弹窗共享，1 = 100%） */
+  uiZoom: number;
+  /** 输入框用户拖出的高度（未缩放 CSS 像素）；null = 未拖动过的默认 rows=3 外观 */
+  inputHeight: number | null;
 }
 
 export const DEFAULTS: ExtSettings = {
@@ -29,6 +34,8 @@ export const DEFAULTS: ExtSettings = {
   effort: "",
   fastMode: false,
   lastFolder: "",
+  uiZoom: DEFAULT_UI_ZOOM,
+  inputHeight: null,
 };
 
 const KEY = "ccc.settings";
@@ -41,7 +48,12 @@ let settingsWriteChain: Promise<void> = Promise.resolve(); // 无 Web Locks 时�
  */
 export async function loadSettings(): Promise<ExtSettings> {
   const raw = await chrome.storage.local.get(KEY);
-  return { ...DEFAULTS, ...((raw[KEY] ?? {}) as Partial<ExtSettings>) };
+  const merged = { ...DEFAULTS, ...((raw[KEY] ?? {}) as Partial<ExtSettings>) };
+  return {
+    ...merged,
+    uiZoom: normalizeUiZoom(merged.uiZoom),
+    inputHeight: normalizeInputHeight(merged.inputHeight),
+  };
 }
 
 /**

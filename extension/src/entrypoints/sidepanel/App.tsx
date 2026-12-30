@@ -18,6 +18,15 @@ import { ElicitationCard } from "../../components/ElicitationCard";
 import { UserDialogCard } from "../../components/UserDialogCard";
 import { shouldResetConversation } from "../../lib/conversation-state";
 import {
+  DEFAULT_UI_ZOOM,
+  ZOOM_WHEEL_INTERVAL_MS,
+  normalizeInputHeight,
+  normalizeUiZoom,
+  stepUiZoom,
+  zoomShortcutFromKey,
+  type ZoomShortcutAction,
+} from "../../lib/ui-layout";
+import {
   reduceTerminalMirror,
   toUiMessage,
   upsertUiMessage,
@@ -34,6 +43,18 @@ const IDLE_TERMINAL: TerminalPublicState = {
   backend: null,
   canManualRelease: false,
 };
+
+/**
+ * 统一承载界面缩放的外框。Chrome 侧边栏里原生 Ctrl+滚轮 / Ctrl± 会被路由到主网页而非面板，
+ * 所以用面板自己的 CSS zoom 呈现；高度除以 zoom 补偿，保证缩放后底部输入区仍贴住视口底边。
+ */
+function ZoomFrame(props: { zoom: number; children: React.ReactNode }): React.ReactElement {
+  return (
+    <div className="zoom-root" style={{ zoom: props.zoom, height: `calc(100vh / ${props.zoom})` }}>
+      {props.children}
+    </div>
+  );
+}
 
 /**
  * 别名徽标/芯片色相：id 简单散列取 360 模（弹窗芯片与页面徽标同色，无需调色板）。
@@ -120,6 +141,8 @@ export default function App(props: { popupTabId?: number | null; popupAliasId?: 
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); // 草稿防抖定时器
   const flashTimerRef = useRef<number | null>(null); // 打开文件夹反馈的清除定时器
   const aliasSelectTriedRef = useRef(false); // 弹窗 URL 指定别名的自动选中只试一次
+  const uiZoomRef = useRef<number>(DEFAULT_UI_ZOOM); // 窗口级键盘/滚轮回调同步读取最新缩放
+  const lastWheelZoomAtRef = useRef<number>(0); // Ctrl+滚轮节流，避免触控板捏合一次连跳多档
   const settingsRef = useRef<ExtSettings | null>(null);
   settingsRef.current = settings;
   const runtimeRef = useRef<RuntimeCache>({}); // 长寿命 WS 回调读取最近真值，避免闭包停在首轮空缓存
@@ -533,6 +556,8 @@ export default function App(props: { popupTabId?: number | null; popupAliasId?: 
     void (async () => {
       const s = await loadSettings();
       setSettings(s);
+      settingsRef.current = s;
+      uiZoomRef.current = normalizeUiZoom(s.uiZoom);
       commitRuntime(await loadRuntimeCache()); // 上次会话的实际生效模型/effort/fast；首轮回报前作为缓存显示
       if (s.token) connect(s);
       // 右键菜单带入的选中文字：预填一条引用消息
@@ -543,6 +568,84 @@ export default function App(props: { popupTabId?: number | null; popupAliasId?: 
     })();
     return () => clientRef.current?.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function commitUiZoom(nextValue: number): void {
+    const next = normalizeUiZoom(nextValue);
+    uiZoomRef.current = next;
+    setSettings((cur) => {
+      if (!cur) return cur;
+      const updated = { ...cur, uiZoom: next };
+      settingsRef.current = updated;
+      return updated;
+    });
+    Promise.resolve(saveSettings({ uiZoom: next })).catch(() => {});
+  }
+
+  function applyZoomAction(action: ZoomShortcutAction): void {
+    if (action === "reset") commitUiZoom(DEFAULT_UI_ZOOM);
+    else commitUiZoom(stepUiZoom(uiZoomRef.current, action === "in" ? 1 : -1));
+  }
+
+  function handleInputHeightChange(height: number | null): void {
+    const normalized = normalizeInputHeight(height);
+    setSettings((cur) => {
+      if (!cur) return cur;
+      const updated = { ...cur, inputHeight: normalized };
+      settingsRef.current = updated;
+      return updated;
+    });
+    Promise.resolve(saveSettings({ inputHeight: normalized })).catch(() => {});
+  }
+
+  // 面板级缩放：拦截 Ctrl/Cmd + +/- / 0 与 Ctrl/Cmd + 滚轮并 preventDefault，避免 Chrome 去缩放后面的网页。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const action = zoomShortcutFromKey({
+        key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey,
+        isComposing: e.isComposing, keyCode: e.keyCode,
+      });
+      if (!action) return;
+      e.preventDefault();
+      applyZoomAction(action);
+    };
+    const onWheel = (e: WheelEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      e.preventDefault();
+      if (e.deltaY === 0) return;
+      const now = Date.now();
+      if (now - lastWheelZoomAtRef.current < ZOOM_WHEEL_INTERVAL_MS) return;
+      lastWheelZoomAtRef.current = now;
+      applyZoomAction(e.deltaY < 0 ? "in" : "out");
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("wheel", onWheel, { capture: true });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 弹窗与侧边栏同时打开时同步彼此的缩放和输入框高度；未挂载该事件的测试环境直接跳过。
+  useEffect(() => {
+    const onChanged = globalThis.chrome?.storage?.onChanged;
+    if (!onChanged) return;
+    const listener = (changes: Record<string, { newValue?: unknown }>, areaName: string): void => {
+      if (areaName !== "local" || !changes["ccc.settings"] || typeof changes["ccc.settings"].newValue !== "object" || changes["ccc.settings"].newValue === null) return;
+      const raw = changes["ccc.settings"].newValue as { uiZoom?: unknown; inputHeight?: unknown };
+      const nextZoom = normalizeUiZoom(raw.uiZoom);
+      const nextHeight = normalizeInputHeight(raw.inputHeight);
+      uiZoomRef.current = nextZoom;
+      setSettings((cur) => {
+        if (!cur) return cur;
+        const updated = { ...cur, uiZoom: nextZoom, inputHeight: nextHeight };
+        settingsRef.current = updated;
+        return updated;
+      });
+    };
+    onChanged.addListener(listener);
+    return () => onChanged.removeListener(listener);
   }, []);
 
   // 弹窗模式初始化：拿自身窗口 ID + 钉住页标题（芯片显示）
@@ -806,20 +909,25 @@ export default function App(props: { popupTabId?: number | null; popupAliasId?: 
     clientRef.current?.send({ type: "chat.interaction.respond", requestId, response });
   }
 
-  if (!settings) return <div className="loading">加载中…</div>;
+  const uiZoom = normalizeUiZoom(settings?.uiZoom ?? uiZoomRef.current);
+  uiZoomRef.current = uiZoom;
+  if (!settings) return <ZoomFrame zoom={uiZoom}><div className="loading">加载中…</div></ZoomFrame>;
   if (showGate || !settings.token || authError) {
     return (
-      <TokenGate
-        error={authError}
-        onCancel={settings.token ? () => setShowGate(false) : undefined}
-        onSave={(info) => void handlePair(info)}
-      />
+      <ZoomFrame zoom={uiZoom}>
+        <TokenGate
+          error={authError}
+          onCancel={settings.token ? () => setShowGate(false) : undefined}
+          onSave={(info) => void handlePair(info)}
+        />
+      </ZoomFrame>
     );
   }
 
   const currentAliasName = aliases.find((a) => a.id === currentAliasId)?.name ?? null;
 
   return (
+    <ZoomFrame zoom={uiZoom}>
     <div className="app">
       <div className={`conn ${conn}`}>
         <span>{conn === "open" ? "● 已连接" : conn === "connecting" ? "● 连接中…" : "● 已断开（自动重连中）"}</span>
@@ -827,7 +935,12 @@ export default function App(props: { popupTabId?: number | null; popupAliasId?: 
           <span className="compact-hint">正在压缩…（{Math.floor((Date.now() - compactSince) / 1000)}s）</span>
         ) : null}
         {conn === "open" && requesting ? <span className="compact-hint requesting-hint">正在请求 API…</span> : null}
-        <span>
+        <span className="conn-actions">
+          <span className="zoom-controls" title="界面缩放（也可用 Ctrl/Cmd + +/- / 0 或 Ctrl/Cmd + 滚轮）">
+            <button type="button" className="zoom-btn" aria-label="缩小界面" title="缩小界面（Ctrl/Cmd - 或 Ctrl/Cmd + 滚轮）" disabled={uiZoom <= 0.5} onClick={() => applyZoomAction("out")}>−</button>
+            <button type="button" className="zoom-btn zoom-level" aria-label="恢复 100% 界面缩放" title={`当前界面缩放 ${Math.round(uiZoom * 100)}%；点击恢复 100%（Ctrl/Cmd 0）`} onClick={() => applyZoomAction("reset")}>{Math.round(uiZoom * 100)}%</button>
+            <button type="button" className="zoom-btn" aria-label="放大界面" title="放大界面（Ctrl/Cmd + 或 Ctrl/Cmd + 滚轮）" disabled={uiZoom >= 2.5} onClick={() => applyZoomAction("in")}>+</button>
+          </span>
           {popupTabId === null ? (
             <button className="pair-btn" title="在独立窗口打开此会话（镜像模式：两边同步；再点扩展图标可隐藏侧边栏，弹窗不受影响）" onClick={() => void openPopup()}>🗖 弹出</button>
           ) : null}
@@ -955,7 +1068,11 @@ export default function App(props: { popupTabId?: number | null; popupAliasId?: 
         onStop={() => {
           if (!terminalControlledRef.current) clientRef.current?.send({ type: "chat.abort" });
         }}
+        uiZoom={uiZoom}
+        inputHeight={settings.inputHeight ?? null}
+        onInputHeightChange={handleInputHeightChange}
       />
     </div>
+    </ZoomFrame>
   );
 }

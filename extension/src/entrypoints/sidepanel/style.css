@@ -2,6 +2,10 @@
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; background: #1e1f24; color: #e4e6eb; }
+/* 面板缩放外框：高度由 ZoomFrame 按 zoom 补偿为 calc(100vh / zoom)，根页面不出现第二根滚动条 */
+.zoom-root { display: flex; flex-direction: column; width: 100%; }
+.zoom-root > .app { height: 100%; flex: 1; min-height: 0; }
+.zoom-root > .token-gate, .zoom-root > .loading { flex: 1; min-height: 0; overflow-y: auto; }
 .app { display: flex; flex-direction: column; height: 100vh; }
 .conn { padding: 4px 10px; font-size: 12px; }
 .conn.open { color: #4caf50; } .conn.connecting { color: #ff9800; } .conn.closed { color: #f44336; }
@@ -137,7 +141,15 @@ body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; font-size: 13p
 .mini-btn:disabled { opacity: 0.5; cursor: default; }
 
 /* 重新配对入口与配对框 */
-.conn { display: flex; justify-content: space-between; align-items: center; }
+html, body { overflow: hidden; }
+.conn { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.conn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conn .conn-actions { flex-shrink: 0; display: flex; align-items: center; margin-left: auto; }
+.conn .zoom-controls { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; }
+.conn .zoom-btn { font-size: 11px; line-height: 18px; padding: 0 5px; border: 1px solid #3c4043; border-radius: 4px; background: #2a2b31; color: #c9cdd4; cursor: pointer; }
+.conn .zoom-btn:hover:not(:disabled) { border-color: #666; color: #fff; }
+.conn .zoom-btn:disabled { opacity: .4; cursor: default; }
+.conn .zoom-level { min-width: 40px; text-align: center; }
 .pair-btn { background: none; border: none; color: inherit; cursor: pointer; opacity: .55; font-size: 12px; padding: 0 2px; }
 .pair-btn:hover { opacity: 1; }
 .token-gate-actions { display: flex; gap: 8px; margin-top: 8px; }

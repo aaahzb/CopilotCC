@@ -233,4 +233,58 @@ describe("InputBox 输入框拖拽调高度", () => {
     act(() => document.dispatchEvent(new MouseEvent("mousemove", { clientY: 5000 })));
     expect(parseInt(ta.style.height, 10)).toBe(40);
   });
+
+  it("拖动过程只在松手时提交一次持久化高度", () => {
+    const onInputHeightChange = vi.fn();
+    const host = mount({ inputHeight: null, onInputHeightChange });
+    const handle = host.querySelector(".input-resize-handle")!;
+    act(() => handle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientY: 300 })));
+    act(() => document.dispatchEvent(new MouseEvent("mousemove", { clientY: 250 })));
+    act(() => document.dispatchEvent(new MouseEvent("mousemove", { clientY: 200 })));
+    expect(onInputHeightChange).not.toHaveBeenCalled();
+    act(() => document.dispatchEvent(new MouseEvent("mouseup", {})));
+    expect(onInputHeightChange).toHaveBeenCalledTimes(1);
+    expect(onInputHeightChange).toHaveBeenLastCalledWith(66 + 100);
+  });
+
+  it("挂载时恢复传入的高度，props 更新非拖拽态同步，双击恢复默认", () => {
+    const onInputHeightChange = vi.fn();
+    const host = mount({ inputHeight: 132, onInputHeightChange });
+    const ta = host.querySelector("textarea")!;
+    expect(ta.style.height).toBe("132px");
+
+    act(() => host.querySelector(".input-resize-handle")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    expect(ta.style.height).toBe("");
+    expect(onInputHeightChange).toHaveBeenCalledWith(null);
+  });
+
+  it("缩放倍率不为 1 时按布局像素换算位移和最大高度", () => {
+    const onInputHeightChange = vi.fn();
+    const host = mount({ uiZoom: 2, inputHeight: 100, onInputHeightChange });
+    const handle = host.querySelector(".input-resize-handle")!;
+    const ta = host.querySelector("textarea")!;
+    expect(ta.style.height).toBe("100px");
+    act(() => handle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientY: 300 })));
+    act(() => document.dispatchEvent(new MouseEvent("mousemove", { clientY: 200 }))); // 上移 100 可视 px = 50 布局 px
+    expect(ta.style.height).toBe("150px");
+    act(() => document.dispatchEvent(new MouseEvent("mouseup", {})));
+    expect(onInputHeightChange).toHaveBeenLastCalledWith(150);
+  });
+
+  it("拖拽途中组件被卸载（隐藏侧边栏）也会保存当前高度", () => {
+    const onInputHeightChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    act(() => root.render(<InputBox {...base} onInputHeightChange={onInputHeightChange} />));
+    const handle = host.querySelector(".input-resize-handle")!;
+    act(() => handle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientY: 300 })));
+    act(() => document.dispatchEvent(new MouseEvent("mousemove", { clientY: 220 })));
+    expect(onInputHeightChange).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    expect(onInputHeightChange).toHaveBeenCalledTimes(1);
+    expect(onInputHeightChange).toHaveBeenLastCalledWith(66 + 80);
+    act(() => document.dispatchEvent(new MouseEvent("mouseup", {})));
+    expect(onInputHeightChange).toHaveBeenCalledTimes(1);
+  });
 });

@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import type { PermissionModeSetting, EffortLevelSetting, FastModeRuntime, ActualPermissionMode } from "../lib/protocol";
 import { fastDisabledReasonText, fastStatusText } from "../lib/format";
 import { formatSize, readFilesAsUploads, validateFiles, type PendingUpload } from "../lib/upload-files";
+import { clampInputHeight, normalizeInputHeight, normalizeUiZoom } from "../lib/ui-layout";
 
-/** 输入框拖拽调高的下限与缺省起始高度（jsdom 无布局时 offsetHeight=0 用缺省） */
-const MIN_TA_HEIGHT = 40;
+/** 输入框拖拽调高的缺省起始高度（jsdom 无布局时 offsetHeight=0 用缺省） */
 const DEFAULT_TA_HEIGHT = 66;
 
 /** 底部输入区：上方选择权限/模型与 CC 原生 fast，下方选择 effort 并显示 CC 真值；另含上传、发送和真正停止 */
@@ -49,6 +49,12 @@ export function InputBox(props: {
   /** 发送：uploads 为待上传文件（无上传时是空数组）；桥接落盘到绑定文件夹的 copilotUploads */
   onSend(text: string, uploads: PendingUpload[]): void;
   onStop(): void;
+  /** 面板界面缩放倍率；拖拽鼠标位移需按它换算成 CSS 布局像素 */
+  uiZoom?: number;
+  /** 持久化的输入框高度（未缩放 CSS 像素）；null/缺省 = rows=3 默认外观 */
+  inputHeight?: number | null;
+  /** 拖拽结束或双击复位时提交持久化高度；拖动过程中只改本地状态保证流畅 */
+  onInputHeightChange?: (height: number | null) => void;
 }): React.ReactElement {
   const [files, setFiles] = useState<File[]>([]); // 待上传文件（芯片行可单个移除）
   const [uploadError, setUploadError] = useState(""); // 校验失败提示（数量/单文件/总量上限）
@@ -56,25 +62,70 @@ export function InputBox(props: {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [effortOpen, setEffortOpen] = useState(false); // 仅控制下方 effort 弹层，不进入设置协议
   const effortStatusRef = useRef<HTMLDivElement>(null);
-  const [taHeight, setTaHeight] = useState<number | null>(null); // 拖拽过才受控；null = rows=3 默认外观
+  const [taHeight, setTaHeight] = useState<number | null>(() => normalizeInputHeight(props.inputHeight ?? null)); // null = rows=3 默认外观
+  const [viewportH, setViewportH] = useState<number>(() => (Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 800));
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const draggingRef = useRef(false);
+  const dragHeightRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const onHeightChangeRef = useRef(props.onInputHeightChange);
+  onHeightChangeRef.current = props.onInputHeightChange;
+  const zoom = normalizeUiZoom(props.uiZoom);
   const writeDisabled = props.disabled || props.readOnly; // 未连接/未绑定与终端只读共用禁写判断
 
-  /** 消息区底缘拖拽：向上增大输入框、向下缩小；document 级监听，松开即移除。 */
+  // 其它已打开视图（弹窗/侧边栏）改了高度时同步过来；本视图拖拽途中不抢本地拖动值
+  useEffect(() => {
+    if (!draggingRef.current) setTaHeight(normalizeInputHeight(props.inputHeight ?? null));
+  }, [props.inputHeight]);
+
+  useEffect(() => {
+    const onResize = (): void => setViewportH(window.innerHeight);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // 隐藏侧边栏会销毁组件：若用户拖了一半面板就关了，卸载时清理监听并保存已拖到的高度
+  useEffect(() => () => {
+    const pendingHeight = draggingRef.current ? dragHeightRef.current : null;
+    dragCleanupRef.current?.();
+    if (pendingHeight !== null) onHeightChangeRef.current?.(pendingHeight);
+  }, []);
+
+  /** 消息区底缘拖拽：向上增大输入框、向下缩小；document 级监听，松开即保存并移除。 */
   function startResize(e: React.MouseEvent): void {
+    if (e.button !== 0) return;
     e.preventDefault(); // 拖拽不选中文本
+    dragCleanupRef.current?.();
+    draggingRef.current = true;
     const startY = e.clientY;
+    // offsetHeight / taHeight 均为未缩放布局像素；clientY 与 window.innerHeight 为缩放后的可视像素
     const startHeight = taRef.current?.offsetHeight || taHeight || DEFAULT_TA_HEIGHT;
+    dragHeightRef.current = startHeight;
     const onMove = (ev: MouseEvent): void => {
-      const max = Math.round(window.innerHeight * 0.6); // 上限随侧栏高度，给消息区留空间
-      setTaHeight(Math.min(max, Math.max(MIN_TA_HEIGHT, startHeight + startY - ev.clientY)));
+      const next = clampInputHeight(startHeight + (startY - ev.clientY) / zoom, window.innerHeight, zoom);
+      dragHeightRef.current = next;
+      setTaHeight(next);
     };
-    const onUp = (): void => {
+    const cleanup = (): void => {
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
+      draggingRef.current = false;
+      dragCleanupRef.current = null;
     };
+    const onUp = (): void => {
+      const finalHeight = dragHeightRef.current;
+      cleanup();
+      if (finalHeight !== null) onHeightChangeRef.current?.(finalHeight);
+    };
+    dragCleanupRef.current = cleanup;
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp);
+  }
+
+  function resetHeight(): void {
+    dragCleanupRef.current?.();
+    setTaHeight(null);
+    props.onInputHeightChange?.(null);
   }
 
   // 弹层打开时支持点击外部和 Escape 关闭；不拦截事件，保留输入区原有停止快捷键。
@@ -166,8 +217,9 @@ export function InputBox(props: {
         role="separator"
         aria-orientation="horizontal"
         aria-label="拖拽调整输入框高度"
-        title="按住上下拖动：向上增大输入框，向下缩小"
+        title="按住上下拖动：向上增大输入框，向下缩小（自动保留）；双击恢复默认高度"
         onMouseDown={startResize}
+        onDoubleClick={resetHeight}
       />
       <div className="toggles">
         <label>
@@ -208,7 +260,7 @@ export function InputBox(props: {
       <textarea
         ref={taRef}
         rows={3}
-        style={taHeight === null ? undefined : { height: taHeight }}
+        style={taHeight === null ? undefined : { height: clampInputHeight(taHeight, viewportH, zoom) }}
         placeholder={props.readOnly ? "终端接管中，草稿已保留；终端退出后恢复输入" : writeDisabled ? "先绑定文件夹…" : "针对当前网页提问，Enter 发送 / Shift+Enter 换行；可拖入或点 📁 上传文件"}
         value={props.draft}
         disabled={writeDisabled}
